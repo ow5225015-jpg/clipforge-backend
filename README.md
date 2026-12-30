@@ -27,4 +27,4 @@ uvicorn app.main:app --reload --port 8000
 - Only process videos you own or have rights/permission to use. Downloading from YouTube/social may violate platform Terms and copyright; the URL feature does not grant rights.
 - In-memory job store + local disk: jobs lost on restart. Production needs Redis queue + S3/object storage + auth + rate limits.
 - Whisper on CPU is slow; use `tiny`/`base` model free, GPU for scale.
-- Center crop only (no face tracking yet); hook/caption text is simple burned text.
+- OpenCV Haar face tracking (profile/occluded faces may fall back to center crop); hook/caption text is simple burned text.
