@@ -1,11 +1,12 @@
 # Free, self-hosted PO-token provider (no paid proxy / cookies needed for
 # the PO-token step). Pinned to match bgutil-ytdlp-pot-provider in requirements.
 FROM brainicism/bgutil-ytdlp-pot-provider:2.0.2-deno AS pot
+FROM denoland/deno:bin-2.5.6 AS deno
 
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core curl ca-certificates && rm -rf /var/lib/apt/lists/*
 # Deno is the JS runtime yt-dlp needs for YouTube n-challenge solving (EJS).
-COPY --from=pot /usr/local/bin/deno /usr/local/bin/deno
+COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=pot /app /opt/bgutil-pot
 WORKDIR /app
 COPY requirements.txt .
