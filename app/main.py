@@ -140,11 +140,11 @@ def process(job_id, src: Path, n, hook, watermark):
             out=job_dir/f"clip-{i}.mp4"
             caps=" ".join(s["text"] for s in tr["segments"] if c["start"]<=s["start"]<c["end"])[:90]
             render(src,out,c,hook or c["hook"],watermark,caps)
-            outputs.append({**c,"file":out.name,"download":f"/jobs/{job_id}/files/{out.name}"})
+            outputs.append({**c,"file":out.name,"text":c["hook"],"download":f"/jobs/{job_id}/clips/{i}"})
             with lock: jobs[job_id].update(progress=55+int(45*i/max(len(clips),1)))
         with lock: jobs[job_id].update(status="done",progress=100,info=info,clips=outputs)
     except Exception as e:
-        with lock: jobs[job_id].update(status="error",error=str(e)[:2000])
+        with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
 
 def new_job():
     job_id=uuid.uuid4().hex[:12]
@@ -177,7 +177,7 @@ def url_job(req: UrlJob, bg: BackgroundTasks):
         try:
             src=download_url(req.url, job_dir)
         except Exception as e:
-            with lock: jobs[job_id].update(status="error",error=str(e)[:2000])
+            with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
             return
         process(job_id,src,max(1,min(req.clips,10)),req.hook,req.watermark)
     bg.add_task(work)
@@ -208,3 +208,8 @@ def download(job_id: str, name: str):
     p=(STORAGE/job_id/Path(name).name).resolve()
     if STORAGE not in p.parents or not p.exists(): raise HTTPException(404,"File not found")
     return FileResponse(p, media_type="video/mp4", filename=p.name)
+
+
+@app.get("/jobs/{job_id}/clips/{n}")
+def download_clip(job_id: str, n: int):
+    return download(job_id, f"clip-{n}.mp4")
