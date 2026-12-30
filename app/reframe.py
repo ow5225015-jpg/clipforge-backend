@@ -142,3 +142,19 @@ def opencv_version():
         from importlib.metadata import version; return version("opencv-python-headless")
     except Exception:
         return None
+
+
+
+def plan_reframe_subprocess(src, start, end, width, height):
+    """Run detection in a child process so OpenCV memory is freed
+    before ffmpeg rendering (512MB Render free tier)."""
+    import json, subprocess, sys
+    r = subprocess.run([sys.executable, "-m", "app.reframe", str(src), str(start), str(end), str(width), str(height)], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout)[-1000:])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+if __name__ == "__main__":
+    import json, sys
+    print(json.dumps(plan_reframe(sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))))
