@@ -259,3 +259,27 @@ def _safe_balance(user):
 def balance_info(user):
     owner = is_owner(user)
     return {"balance": _safe_balance(user), "email": user.get("email"), "owner": owner, "unlimited": owner, "plan": "owner_pro" if owner else "standard", "watermark": not owner}
+
+
+# CreditUser is a dataclass (not a dict): correct owner helpers.
+def _user_email(user):
+    if not user:
+        return ""
+    return (getattr(user, "email", None) or (user.get("email") if isinstance(user, dict) else "") or "").strip().lower()
+
+def is_owner(user):
+    return _user_email(user) in owner_emails()
+
+def balance_info(user):
+    owner = is_owner(user)
+    return {"balance": _safe_balance(user), "email": _user_email(user), "owner": owner, "unlimited": owner, "plan": "owner_pro" if owner else "standard", "watermark": not owner}
+
+def charge_for_job(authorization, clips, job_id):
+    if authorization:
+        try:
+            user = verify_user(authorization)
+        except Exception:
+            user = None
+        if is_owner(user):
+            return {"user_id": getattr(user, "id", None), "email": _user_email(user), "credits_charged": 0, "balance": _safe_balance(user), "already_charged": False, "owner": True, "unlimited": True, "plan": "owner_pro", "watermark": False}
+    return _charge_for_job_standard(authorization, clips, job_id)
