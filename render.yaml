@@ -6,6 +6,10 @@ services:
     healthCheckPath: /health
     envVars:
       - key: ENABLE_WHISPER
-        value: "0"
+        value: "1"
+      - key: WHISPER_MODEL
+        value: tiny
+      - key: HF_HUB_DISABLE_SYMLINKS_WARNING
+        value: "1"
       - key: CORS_ORIGINS
         value: "*"
