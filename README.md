@@ -28,3 +28,39 @@ uvicorn app.main:app --reload --port 8000
 - In-memory job store + local disk: jobs lost on restart. Production needs Redis queue + S3/object storage + auth + rate limits.
 - Whisper on CPU is slow; use `tiny`/`base` model free, GPU for scale.
 - OpenCV Haar face tracking (profile/occluded faces may fall back to center crop); hook/caption text is simple burned text.
+
+## Credits enforcement (Supabase ledger)
+
+Job creation (`POST /jobs/url`, `POST /jobs/upload`) deducts
+`CREDITS_PER_CLIP` (default 10) x clips from an append-only Supabase ledger
+before work is queued. Failed jobs are refunded automatically. Every
+movement is a `credit_ledger` row with an idempotency key
+(`free:<user>`, `checkout:<id>`, `deduct:<job>`, `refund:<job>`), so retries
+never double-grant or double-charge, and the SQL RPC locks per account so
+concurrent jobs cannot spend the same credits.
+
+- New accounts get a one-time `FREE_CREDITS` (default 100) grant.
+- Verified/admin-approved checkouts grant plan credits by email; they merge
+  into the account with that email at sign-in.
+- `GET /api/credits/balance` (Bearer Supabase token) returns the balance.
+- Responses: `401 sign_in_required` / `invalid_session`,
+  `402 insufficient_credits` (with `balance` and `required`),
+  `503 credits_not_configured` / `credits_unavailable`.
+
+### Activation (one time)
+
+1. In Supabase, run `supabase/migrations/20261230000000_credit_ledger.sql`
+   (SQL editor or `supabase db push`).
+2. On Render set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (secret),
+   `SUPABASE_ANON_KEY`, and `CREDITS_ENFORCEMENT=1`.
+3. Verify `GET /health` shows `"credits_enforcement": true`.
+
+Until step 2, `CREDITS_ENFORCEMENT=auto` (default) leaves jobs open so a
+deploy cannot break the site before the ledger exists. Set it to `1` to
+fail closed.
+
+### Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```

@@ -127,7 +127,7 @@ def render(src, out, clip, hook, watermark, captions, info, layout="auto", desig
     run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
          "-filter_complex",vf,"-map","[vout]","-map","0:a?","-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
 
-def process(job_id, src: Path, n, hook, watermark, layout="auto", design="variety", tracking=True):
+def process(job_id, src: Path, n, hook, watermark, layout="auto", design="variety", tracking=True, charge=None):
     try:
         with lock: jobs[job_id].update(status="processing", progress=10)
         info=probe(src); job_dir=STORAGE/job_id; job_dir.mkdir(exist_ok=True)
@@ -146,6 +146,7 @@ def process(job_id, src: Path, n, hook, watermark, layout="auto", design="variet
         with lock: jobs[job_id].update(status="done",progress=100,info=info,clips=outputs)
     except Exception as e:
         with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
+        credits.refund_charge(charge, job_id)
 
 def new_job():
     job_id=uuid.uuid4().hex[:12]
@@ -153,13 +154,14 @@ def new_job():
     return job_id
 
 def pot_ok(): return __import__("socket").socket().connect_ex(("127.0.0.1",4416))==0
+from app import credits
 from app.payments import router as _pr; app.include_router(_pr); app.add_api_route("/health", lambda: health(), methods=["GET"])
 def health():
     try:
         from yt_dlp.version import __version__ as ytdlp_version
     except Exception:
         ytdlp_version=None
-    return {"ok":True,"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
+    return {"ok":True,"credits_enforcement":credits.enforcement_enabled(),"credits_per_clip":credits.credits_per_clip(),"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
             "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
             "pot_ok":pot_ok(),
             "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
@@ -170,8 +172,25 @@ def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/heal
 class UrlJob(BaseModel):
     url: str; clips: int=3; hook: str=""; watermark: bool | str=True
 
+
+def _charge(authorization, clips, job_id):
+    try:
+        return credits.charge_for_job(authorization, clips, job_id)
+    except credits.CreditError as exc:
+        raise HTTPException(exc.status, exc.detail)
+
+@app.get("/api/credits/balance")
+def credits_balance(authorization: str = Header(default="")):
+    if not credits.enforcement_enabled():
+        return {"enforcement": False, "balance": None, "credits_per_clip": credits.credits_per_clip()}
+    try:
+        user = credits.verify_user(authorization)
+        return {"enforcement": True, "balance": credits.balance(user), "credits_per_clip": credits.credits_per_clip(), "email": user.email}
+    except credits.CreditError as exc:
+        raise HTTPException(exc.status, exc.detail)
+
 @app.post("/jobs/url")
-def url_job(req: UrlJob, bg: BackgroundTasks):
+def url_job(req: UrlJob, bg: BackgroundTasks,authorization:str=Header(default="")):
     if urlparse(req.url).scheme not in ("http","https"):
         raise HTTPException(400,"url must start with http:// or https://")
     job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
@@ -181,12 +200,13 @@ def url_job(req: UrlJob, bg: BackgroundTasks):
         except Exception as e:
             with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
             return
-        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark,req.layout,req.design,req.tracking)
+        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark,req.layout,req.design,req.tracking,charge)
+    charge=_charge(authorization,max(1,min(req.clips,20)),job_id)
     bg.add_task(work)
-    return {"id":job_id,"status":"queued"}
+    return {"id":job_id,"status":"queued","credits":charge}
 
 @app.post("/jobs/upload")
-async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: str=Form(""), layout: str=Form("auto"), design: str=Form("variety"), tracking: bool=Form(True)):
+async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: str=Form(""), layout: str=Form("auto"), design: str=Form("variety"), tracking: bool=Form(True),authorization:str=Header(default="")):
     if not (file.content_type or "").startswith("video/"):
         raise HTTPException(400,"Please upload a video file")
     job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
@@ -197,8 +217,9 @@ async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int
             size+=len(chunk)
             if size>MAX_MB*1024*1024: raise HTTPException(413,f"Max {MAX_MB}MB")
             f.write(chunk)
-    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark,layout,design,tracking)
-    return {"id":job_id,"status":"queued"}
+    charge=_charge(authorization,max(1,min(clips,20)),job_id)
+    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark,layout,design,tracking,charge)
+    return {"id":job_id,"status":"queued","credits":charge}
 
 @app.get("/jobs/{job_id}")
 def get_job(job_id: str):

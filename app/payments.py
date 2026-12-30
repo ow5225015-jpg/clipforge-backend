@@ -91,7 +91,8 @@ async def crypto_checkout(request: Request, plan: str = Form(...), network: str 
     rec = {"id": uuid.uuid4().hex[:12], "ts": int(now), "plan": plan, "price": PLANS[plan]["price"], "credits": PLANS[plan]["credits"], "network": network, "email": email, "tx": tx, "proof": proof, "status": "auto_verified" if ok else "pending_verification", "credits_granted": PLANS[plan]["credits"] if ok else 0, "verify_detail": detail, "ip": ip}
     with lock:
         rows.append(rec); save_checkouts(rows)
-    return {k: rec[k] for k in ("id", "plan", "credits", "status", "verify_detail")}
+    rec["ledger_granted"] = credits.grant_checkout(email, rec["credits"], rec["id"]) if ok else False
+    return {k: rec.get(k) for k in ("id", "plan", "credits", "status", "verify_detail", "ledger_granted")}
 
 @router.get("/api/admin/checkouts")
 def admin_checkouts(x_admin_token: str = Header("")):
@@ -107,6 +108,7 @@ def admin_action(cid: str, action: str, x_admin_token: str = Header("")):
         if r["id"] == cid:
             r["status"] = r["status"] if r["status"] in ("approved", "rejected") else ("approved" if action == "approve" else "rejected")
             r["credits_granted"] = r["credits"] if r["status"] in ("approved", "auto_verified") else 0
+            r["ledger_granted"] = credits.grant_checkout(r.get("email"), r["credits_granted"], r["id"]) if r["credits_granted"] else False
             with lock: save_checkouts(rows)
             return r
     raise HTTPException(404, "Checkout not found")
