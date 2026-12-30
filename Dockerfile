@@ -18,4 +18,4 @@ ENV PORT=8000 STORAGE_DIR=/app/storage ENABLE_WHISPER=1 WHISPER_MODEL=tiny POT_P
 EXPOSE 8000
 # Start the local PO-token server in the background, then the API. If the
 # token server fails, the API still starts and yt-dlp falls back gracefully.
-CMD ["sh","-c","(cd /opt/bgutil-pot && deno run --allow-env --allow-net --allow-ffi --allow-read --allow-write=node_modules/.deno build/main.js --port 4416 > /tmp/pot.log 2>&1 &); exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh","-c","(cd /opt/bgutil-pot && deno run --allow-env --allow-net --allow-ffi --allow-read --allow-write=node_modules/.deno build/main.js --port 4416 &); exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
