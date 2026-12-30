@@ -77,11 +77,11 @@ def build_filter(plan, layout, design, hook, captions, watermark, esc):
                 f"drawbox=x=0:y=828:w=720:h=8:color={accent}:t=fill,"
                 f"drawbox=x=4:y=840:w=712:h=436:color={accent}@0.9:t=4[base]")
     elif layout == "character_track":
-        base = (f"[0:v]{crop},scale=864:1536:force_original_aspect_ratio=increase,"
-                f"crop=720:1280,drawbox=x=6:y=6:w=708:h=1268:color={accent}@0.85:t=6[base]")
+        base = (f"[0:v]{crop},{_fit(720, 1280)},"
+                f"drawbox=x=6:y=6:w=708:h=1268:color={accent}@0.85:t=6[base]")
     elif layout == "blurred_bg":
         base = (f"[0:v]split=2[bg][fg];"
-                f"[bg]{_fit(720, 1280)},gblur=sigma=28[blur];"
+                f"[bg]{_fit(360, 640)},gblur=sigma=14,scale=720:1280[blur];"
                 f"[fg]scale=720:-2[front];"
                 f"[blur][front]overlay=(W-w)/2:(H-h)/2[base]")
     else:  # auto: face/character-tracked full frame

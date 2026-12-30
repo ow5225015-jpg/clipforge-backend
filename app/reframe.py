@@ -67,8 +67,7 @@ def _cascades(cv2):
     base = cv2.data.haarcascades
     out = []
     for name in ("haarcascade_frontalface_alt2.xml",
-                 "haarcascade_frontalface_default.xml", "haarcascade_frontalface_alt.xml", "lbpcascade_frontalface_improved.xml",
-                 "haarcascade_profileface.xml"):
+                 "haarcascade_frontalface_default.xml"):  # 2 cascades max: RAM/CPU on 512MB
         c = cv2.CascadeClassifier(base + name)
         if not c.empty():
             out.append(c)
@@ -76,14 +75,14 @@ def _cascades(cv2):
 
 
 def _largest_face_centre(cv2, cascades, frame, width):
-    scale = 640.0 / frame.shape[1] if frame.shape[1] > 640 else 1.0
+    scale = 480.0 / frame.shape[1] if frame.shape[1] > 480 else 1.0
     small = cv2.resize(frame, None, fx=scale, fy=scale) if scale < 1 else frame
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     best = None
     for cascade in cascades:
         for img, flip in ((gray, False), (cv2.flip(gray, 1), True)):
-            faces = cascade.detectMultiScale(img, scaleFactor=1.05, minNeighbors=3,
-                                             minSize=(24, 24))
+            faces = cascade.detectMultiScale(img, scaleFactor=1.1, minNeighbors=3,
+                                             minSize=(32, 32))
             for (x, y, w, h) in faces:
                 cx = (img.shape[1] - (x + w / 2)) if flip else (x + w / 2)
                 if best is None or w * h > best[0]:
@@ -110,7 +109,7 @@ def plan_reframe(src, start, end, width, height):
     except Exception as e:  # keep rendering even if OpenCV is unavailable
         fallback["note"] = f"opencv unavailable: {e}"[:200]
         return fallback
-    interval = float(os.getenv("FACE_SAMPLE_SECONDS", "0.5"))
+    interval = float(os.getenv("FACE_SAMPLE_SECONDS", "1.0"))
     duration = max(0.1, end - start)
     times = [round(i * interval, 2) for i in range(int(duration / interval) + 1)]
     cap = cv2.VideoCapture(str(src))
@@ -122,6 +121,7 @@ def plan_reframe(src, start, end, width, height):
             cap.set(cv2.CAP_PROP_POS_MSEC, (start + t) * 1000)
             ok, frame = cap.read()
             centres.append(_largest_face_centre(cv2, cascades, frame, width) if ok else None)
+            del frame
     finally:
         cap.release()
     detected = sum(c is not None for c in centres)

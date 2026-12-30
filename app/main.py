@@ -1,4 +1,4 @@
-import os, uuid, json, subprocess, threading, shutil, re, base64, gc
+import os, uuid, json, subprocess, threading, shutil, re, base64, gc, sys, time
 from pathlib import Path
 from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Header, Request
@@ -8,8 +8,11 @@ from pydantic import BaseModel; from app.reframe import plan_reframe_subprocess 
 
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
-MAX_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
-app = FastAPI(title="ClipForge AI Backend", version="1.2.0",
+MAX_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
+MAX_HEIGHT = int(os.getenv("MAX_DOWNLOAD_HEIGHT", "480"))
+# Render free tier is 512MB: never run two heavy jobs at once.
+JOB_SEMAPHORE = threading.BoundedSemaphore(max(1, int(os.getenv("MAX_CONCURRENT_JOBS", "1"))))
+app = FastAPI(title="ClipForge AI Backend", version="1.3.0",
               description="Turn long videos into 9:16 viral clips. Only process videos you own or have rights to.")
 app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "https://clipforge-kzou.onrender.com").split(","),
                    allow_methods=["*"], allow_headers=["*"])
@@ -58,9 +61,12 @@ def download_url(url, job_dir):
     job_dir.mkdir(parents=True, exist_ok=True); ensure_pot() if is_youtube(url) else None
     cookies, proxy = cookies_path(), os.getenv("YTDLP_PROXY", "").strip()
     pot = os.getenv("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
-    base = ["yt-dlp","--no-playlist","--retries","3","--fragment-retries","3",
-            "--socket-timeout","30","--no-progress",
-            "-f","bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+    # Prefer a single progressive file (YouTube: 360p) so there is no
+    # ffmpeg merge step; cap height to keep RAM/disk tiny on 512MB.
+    base = ["yt-dlp","--no-playlist","--retries","2","--fragment-retries","2",
+            "--socket-timeout","30","--no-progress","--concurrent-fragments","1",
+            "--http-chunk-size","1M","--no-mtime",
+            "-f",f"b[height<={MAX_HEIGHT}][ext=mp4]/b[height<={MAX_HEIGHT}]/bv*[height<={MAX_HEIGHT}]+ba/b[height<={MAX_HEIGHT}]",
             "--merge-output-format","mp4","-o",str(job_dir/"src.%(ext)s")]
     if cookies: base += ["--cookies", cookies]
     if proxy: base += ["--proxy", proxy]
@@ -71,7 +77,7 @@ def download_url(url, job_dir):
     attempts = [None]
     if is_youtube(url):
         clients = ["mweb,tv,web_safari", None, "android_vr,web_embedded,tv_downgraded"]
-        attempts = ([None] + clients) if cookies else clients
+        attempts = [None, "mweb,tv"] if cookies else clients
     errors = []
     for client in attempts:
         for old in job_dir.glob("src.*"): old.unlink(missing_ok=True)
@@ -81,8 +87,11 @@ def download_url(url, job_dir):
         except Exception as e:
             errors.append(str(e)[-600:]); continue
         files = [p for p in job_dir.glob("src.*") if p.suffix not in (".part",".ytdl") and p.stat().st_size > 0]
-        if files: return max(files, key=lambda p: p.stat().st_size)
+        if files:
+            stop_pot(); gc.collect()  # free Deno RAM before Whisper/ffmpeg
+            return max(files, key=lambda p: p.stat().st_size)
         errors.append("yt-dlp finished but produced no file")
+    stop_pot(); gc.collect()
     detail = " | ".join(errors)[-1500:]
     if re.search(r"Sign in to confirm|LOGIN_REQUIRED|HTTP Error 429|not a bot", detail):
         raise RuntimeError("YouTube blocked this server's IP (login/429 check) even after the free PO-token + player-client fallbacks. "
@@ -91,14 +100,17 @@ def download_url(url, job_dir):
     raise RuntimeError("Download failed: " + detail)
 
 def transcribe(audio: Path):
+    """Run Whisper in a child process so model RAM is fully freed
+    before OpenCV face-tracking / ffmpeg rendering (512MB tier)."""
     if os.getenv("ENABLE_WHISPER") != "1":
         return {"engine":"fallback","segments":[],"note":"Set ENABLE_WHISPER=1 and pip install faster-whisper for real captions."}
     try:
-        from faster_whisper import WhisperModel
-        m = WhisperModel(os.getenv("WHISPER_MODEL","tiny"), device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
-        segs, info = m.transcribe(str(audio), vad_filter=True)
-        return {"engine":"faster-whisper","language":info.language,
-                "segments":[{"start":s.start,"end":s.end,"text":s.text.strip()} for s in segs]}
+        r = subprocess.run([sys.executable, "-m", "app.transcribe", str(audio)],
+                           capture_output=True, text=True,
+                           timeout=int(os.getenv("WHISPER_TIMEOUT", "1200")))
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout)[-500:])
+        return json.loads(r.stdout.strip().splitlines()[-1])
     except Exception as e:
         return {"engine":"fallback","segments":[],"note":str(e)[:300]}
 
@@ -124,25 +136,32 @@ def render(src, out, clip, hook, watermark, captions, info, layout="auto", desig
     wm=watermark.strip()[:60] if isinstance(watermark,str) and watermark.strip() else "Clipora AI"
     if watermark is not False:
         pass
-    run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
-         "-filter_complex",vf,"-map","[vout]","-map","0:a?","-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
+    run(["ffmpeg","-nostdin","-loglevel","error","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
+         "-filter_threads","1","-filter_complex_threads","1",
+         "-filter_complex",vf,"-map","[vout]","-map","0:a?","-c:v","libx264","-preset","veryfast","-threads","1",
+         "-x264-params","rc-lookahead=0:sync-lookahead=0","-crf","24","-max_muxing_queue_size","256",
+         "-c:a","aac","-b:a","96k","-movflags","+faststart",str(out)]); return plan
 
 def process(job_id, src: Path, n, hook, watermark, layout="auto", design="variety", tracking=True, charge=None):
     try:
         with lock: jobs[job_id].update(status="processing", progress=10)
         info=probe(src); job_dir=STORAGE/job_id; job_dir.mkdir(exist_ok=True)
         audio=job_dir/"audio.wav"
-        run(["ffmpeg","-y","-i",str(src),"-vn","-ac","1","-ar","16000",str(audio)])
+        run(["ffmpeg","-nostdin","-loglevel","error","-y","-threads","1","-i",str(src),"-vn","-ac","1","-ar","16000",str(audio)])
         with lock: jobs[job_id].update(progress=35)
-        tr=transcribe(audio); gc.collect(); clips=moments(info["duration"], tr["segments"], n)
+        tr=transcribe(audio); audio.unlink(missing_ok=True); gc.collect(); clips=moments(info["duration"], tr["segments"], n)
         stop_pot(); gc.collect(); jobs[job_id].update(progress=55, transcript=tr)
         outputs=[]
         for i,c in enumerate(clips,1):
             out=job_dir/f"clip-{i}.mp4"
             caps=" ".join(s["text"] for s in tr["segments"] if c["start"]<=s["start"]<c["end"])[:90]
-            meta=render(src,out,c,hook or c["hook"],watermark,caps,info)
+            meta=render(src,out,c,hook or c["hook"],watermark,caps,info,layout,design,i,tracking); gc.collect()
             outputs.append({**c,"file":out.name,"text":c["hook"],"download":f"/jobs/{job_id}/clips/{i}","reframe":{k:v for k,v in meta.items() if k!="crop"}})
             with lock: jobs[job_id].update(progress=55+int(45*i/max(len(clips),1)))
+        # Free disk/RAM: source no longer needed once clips exist.
+        try: src.unlink(missing_ok=True)
+        except Exception: pass
+        gc.collect()
         with lock: jobs[job_id].update(status="done",progress=100,info=info,clips=outputs)
     except Exception as e:
         with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
@@ -164,7 +183,7 @@ def health():
     return {"ok":True,"credits_enforcement":credits.enforcement_enabled(),"credits_per_clip":credits.credits_per_clip(),"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
             "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
             "pot_ok":pot_ok(),
-            "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
+            "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY")),"max_download_height":MAX_HEIGHT,"max_concurrent_jobs":int(os.getenv("MAX_CONCURRENT_JOBS","1")),"version":"1.3.0"}
 
 @app.get("/")
 def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
@@ -195,12 +214,14 @@ def url_job(req: UrlJob, bg: BackgroundTasks,authorization:str=Header(default=""
         raise HTTPException(400,"url must start with http:// or https://")
     job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
     def work():
-        try:
-            src=download_url(req.url, job_dir)
-        except Exception as e:
-            with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
-            return
-        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark,req.layout,req.design,req.tracking,charge)
+        with JOB_SEMAPHORE:  # one heavy job at a time on 512MB
+            try:
+                src=download_url(req.url, job_dir)
+            except Exception as e:
+                with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
+                credits.refund_charge(charge, job_id)
+                return
+            process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark,req.layout,req.design,req.tracking,charge)
     charge=_charge(authorization,max(1,min(req.clips,20)),job_id)
     bg.add_task(work)
     return {"id":job_id,"status":"queued","credits":charge}
@@ -213,12 +234,15 @@ async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int
     src=job_dir/("src"+Path(file.filename or "video.mp4").suffix.lower())
     size=0
     with src.open("wb") as f:
-        while chunk:=await file.read(1024*1024):
+        while chunk:=await file.read(256*1024):
             size+=len(chunk)
             if size>MAX_MB*1024*1024: raise HTTPException(413,f"Max {MAX_MB}MB")
             f.write(chunk)
     charge=_charge(authorization,max(1,min(clips,20)),job_id)
-    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark,layout,design,tracking,charge)
+    def _work():
+        with JOB_SEMAPHORE:
+            process(job_id,src,max(1,min(clips,20)),hook,watermark,layout,design,tracking,charge)
+    bg.add_task(_work)
     return {"id":job_id,"status":"queued","credits":charge}
 
 @app.get("/jobs/{job_id}")
