@@ -248,3 +248,14 @@ def charge_for_job(authorization, clips, job_id):
                 "watermark": False,
             }
     return _charge_for_job_standard(authorization, clips, job_id)
+
+
+def _safe_balance(user):
+    try:
+        return balance(user)
+    except Exception:
+        return 0
+
+def balance_info(user):
+    owner = is_owner(user)
+    return {"balance": _safe_balance(user), "email": user.get("email"), "owner": owner, "unlimited": owner, "plan": "owner_pro" if owner else "standard", "watermark": not owner}
