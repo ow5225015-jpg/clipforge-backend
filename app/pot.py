@@ -24,7 +24,7 @@ def ensure_pot():
     if not os.path.isdir("/opt/bgutil-pot"):
         return False
     _proc = subprocess.Popen(
-        ["deno", "run", "--allow-env", "--allow-net", "--allow-ffi=/usr/local/lib", "src/main.ts"],
+        ["deno", "run", "--allow-env", "--allow-net", "--allow-ffi=/opt/bgutil-pot/node_modules", "--allow-read=/opt/bgutil-pot/node_modules", "src/main.ts", "--host", "127.0.0.1", "--port", "4416"],
         cwd="/opt/bgutil-pot", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(30):
         if pot_ok():
