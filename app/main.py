@@ -1,5 +1,6 @@
-import os, uuid, json, subprocess, threading, shutil, re
+import os, uuid, json, subprocess, threading, shutil, re, base64
 from pathlib import Path
+from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,9 +9,9 @@ from pydantic import BaseModel
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
 MAX_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
-app = FastAPI(title="ClipForge AI Backend", version="1.0.0",
-    description="Turn long videos into 9:16 viral clips. Only process videos you own or have rights to.")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS","*").split(","),
+app = FastAPI(title="ClipForge AI Backend", version="1.1.0",
+              description="Turn long videos into 9:16 viral clips. Only process videos you own or have rights to.")
+app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
                    allow_methods=["*"], allow_headers=["*"])
 jobs = {}
 lock = threading.Lock()
@@ -28,6 +29,67 @@ def probe(p):
 
 def esc(t): return t.replace("\\","").replace(":","\\:").replace("'","\\'").replace("%","\\%")[:90]
 
+# --- URL download (YouTube etc.) -------------------------------------------
+# Free path first: updated yt-dlp[default] (EJS) + Deno JS runtime + a local
+# bgutil PO-token server (see Dockerfile). No paid proxy and no cookies are
+# required for that. YouTube may still block datacenter IPs with
+# LOGIN_REQUIRED / HTTP 429; a PO token does not bypass an IP login block.
+# For videos you own, the legal fallbacks are: (1) upload the file directly
+# (e.g. downloaded from YouTube Studio), or (2) set your OWN account cookies
+# as a Render secret file / YTDLP_COOKIES_B64, or (3) your OWN proxy in
+# YTDLP_PROXY. Never commit cookies or proxy credentials to git.
+def cookies_path():
+    for cand in (os.getenv("YTDLP_COOKIES_FILE"), "/etc/secrets/youtube-cookies.txt", "/etc/secrets/cookies.txt"):
+        if cand and Path(cand).is_file(): return cand
+    b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
+    if b64:
+        p = STORAGE / ".youtube-cookies.txt"
+        try:
+            p.write_bytes(base64.b64decode(b64)); p.chmod(0o600); return str(p)
+        except Exception:
+            return None
+    return None
+
+def is_youtube(url):
+    h = (urlparse(url).hostname or "").lower()
+    return h == "youtu.be" or h.endswith("youtube.com") or h.endswith("youtube-nocookie.com")
+
+def download_url(url, job_dir):
+    job_dir.mkdir(parents=True, exist_ok=True)
+    cookies, proxy = cookies_path(), os.getenv("YTDLP_PROXY", "").strip()
+    pot = os.getenv("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
+    base = ["yt-dlp","--no-playlist","--retries","3","--fragment-retries","3",
+            "--socket-timeout","30","--no-progress",
+            "-f","bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+            "--merge-output-format","mp4","-o",str(job_dir/"src.%(ext)s")]
+    if cookies: base += ["--cookies", cookies]
+    if proxy: base += ["--proxy", proxy]
+    if is_youtube(url) and pot:
+        base += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={pot}"]
+    # Player-client fallbacks: POT-backed clients, yt-dlp defaults, then
+    # clients that do not need a PO token. With own cookies, defaults first.
+    attempts = [None]
+    if is_youtube(url):
+        clients = ["mweb,tv,web_safari", None, "android_vr,web_embedded,tv_downgraded"]
+        attempts = ([None] + clients) if cookies else clients
+    errors = []
+    for client in attempts:
+        for old in job_dir.glob("src.*"): old.unlink(missing_ok=True)
+        cmd = base + (["--extractor-args", f"youtube:player_client={client}"] if client else []) + [url]
+        try:
+            run(cmd, timeout=int(os.getenv("YTDLP_TIMEOUT", "900")))
+        except Exception as e:
+            errors.append(str(e)[-600:]); continue
+        files = [p for p in job_dir.glob("src.*") if p.suffix not in (".part",".ytdl") and p.stat().st_size > 0]
+        if files: return max(files, key=lambda p: p.stat().st_size)
+        errors.append("yt-dlp finished but produced no file")
+    detail = " | ".join(errors)[-1500:]
+    if re.search(r"Sign in to confirm|LOGIN_REQUIRED|HTTP Error 429|not a bot", detail):
+        raise RuntimeError("YouTube blocked this server's IP (login/429 check) even after the free PO-token + player-client fallbacks. "
+            "For a video you own: upload the file directly, or set your own cookies as a Render secret "
+            "(YTDLP_COOKIES_B64 / secret file youtube-cookies.txt), or set your own YTDLP_PROXY. Details: " + detail)
+    raise RuntimeError("Download failed: " + detail)
+
 def transcribe(audio: Path):
     if os.getenv("ENABLE_WHISPER") != "1":
         return {"engine":"fallback","segments":[],"note":"Set ENABLE_WHISPER=1 and pip install faster-whisper for real captions."}
@@ -44,7 +106,7 @@ def moments(duration, segments, n):
     # Score transcript segments by energy words/length; else evenly spaced windows.
     clips=[]
     if segments:
-        scored=sorted(segments, key=lambda s: len(s["text"])+ (50 if any(w in s["text"].lower() for w in ["never","secret","money","free","how","why","best","amazing"]) else 0), reverse=True)
+        scored=sorted(segments, key=lambda s: len(s["text"])+(50 if any(w in s["text"].lower() for w in ["never","secret","money","free","how","why","best","amazing"]) else 0), reverse=True)
         for s in scored[:n]:
             start=max(0,s["start"]-2); clips.append({"start":round(start,2),"end":round(min(duration,start+30),2),"hook":s["text"][:80],"score":85})
     else:
@@ -70,65 +132,84 @@ def process(job_id, src: Path, n, hook, watermark):
         info=probe(src); job_dir=STORAGE/job_id; job_dir.mkdir(exist_ok=True)
         audio=job_dir/"audio.wav"
         run(["ffmpeg","-y","-i",str(src),"-vn","-ac","1","-ar","16000",str(audio)])
-        with lock: jobs[job_id].update(progress=30, info=info)
-        tr=transcribe(audio)
-        clips=moments(info["duration"], tr["segments"], n)
-        outs=[]
-        for i,c in enumerate(clips):
-            out=job_dir/f"clip-{i+1}.mp4"
-            render(src,out,c,hook or c["hook"],watermark,c["hook"] if tr["segments"] else "")
-            outs.append({**c,"file":out.name,"download":f"/jobs/{job_id}/clips/{i+1}"})
-            with lock: jobs[job_id].update(progress=30+int(65*(i+1)/len(clips)))
-        with lock: jobs[job_id].update(status="done",progress=100,clips=outs,transcript=tr)
+        with lock: jobs[job_id].update(progress=35)
+        tr=transcribe(audio); clips=moments(info["duration"], tr["segments"], n)
+        with lock: jobs[job_id].update(progress=55, transcript=tr)
+        outputs=[]
+        for i,c in enumerate(clips,1):
+            out=job_dir/f"clip-{i}.mp4"
+            caps=" ".join(s["text"] for s in tr["segments"] if c["start"]<=s["start"]<c["end"])[:90]
+            render(src,out,c,hook or c["hook"],watermark,caps)
+            outputs.append({**c,"file":out.name,"text":c["hook"],"download":f"/jobs/{job_id}/clips/{i}"})
+            with lock: jobs[job_id].update(progress=55+int(45*i/max(len(clips),1)))
+        with lock: jobs[job_id].update(status="done",progress=100,info=info,clips=outputs)
     except Exception as e:
-        with lock: jobs[job_id].update(status="failed",error=str(e)[:1000])
+        with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
 
 def new_job():
-    jid=uuid.uuid4().hex[:12]
-    with lock: jobs[jid]={"id":jid,"status":"queued","progress":0,"clips":[]}
-    return jid
+    job_id=uuid.uuid4().hex[:12]
+    with lock: jobs[job_id]={"id":job_id,"status":"queued","progress":0,"clips":[]}
+    return job_id
 
 @app.get("/health")
-def health(): return {"ok":True,"service":"clipforge-backend","ffmpeg":bool(shutil.which("ffmpeg")),"whisper_enabled":os.getenv("ENABLE_WHISPER")=="1"}
+def health():
+    try:
+        from yt_dlp.version import __version__ as ytdlp_version
+    except Exception:
+        ytdlp_version=None
+    return {"ok":True,"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
+            "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
+            "pot_provider":os.getenv("POT_PROVIDER_URL","http://127.0.0.1:4416"),
+            "cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
 
-@app.post("/jobs/upload")
-async def upload(bg: BackgroundTasks, file: UploadFile=File(...), clips:int=Form(5), hook:str=Form(""), watermark:bool=Form(True)):
-    jid=new_job(); d=STORAGE/jid; d.mkdir(parents=True,exist_ok=True)
-    dest=d/("source"+Path(file.filename or "video.mp4").suffix)
-    size=0
-    with open(dest,"wb") as f:
-        while chunk:=await file.read(1024*1024):
-            size+=len(chunk)
-            if size>MAX_MB*1024*1024: raise HTTPException(413,"File too large")
-            f.write(chunk)
-    bg.add_task(process,jid,dest,max(1,min(clips,20)),hook,watermark)
-    return {"job_id":jid,"status":"queued"}
+@app.get("/")
+def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
 
 class UrlJob(BaseModel):
-    url:str; clips:int=5; hook:str=""; watermark:bool=True
+    url: str; clips: int=3; hook: str=""; watermark: bool=True
 
 @app.post("/jobs/url")
-def url_job(body:UrlJob, bg:BackgroundTasks):
-    if not re.match(r"https?://",body.url): raise HTTPException(400,"Invalid URL")
-    jid=new_job(); d=STORAGE/jid; d.mkdir(parents=True,exist_ok=True)
-    def dl_and_process():
+def url_job(req: UrlJob, bg: BackgroundTasks):
+    if urlparse(req.url).scheme not in ("http","https"):
+        raise HTTPException(400,"url must start with http:// or https://")
+    job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
+    def work():
         try:
-            with lock: jobs[jid].update(status="downloading",progress=5)
-            run(["yt-dlp","-f","mp4/best","--no-playlist","-o",str(d/"source.%(ext)s"),body.url])
-            src=next(p for p in d.glob("source.*"))
-            process(jid,src,max(1,min(body.clips,20)),body.hook,body.watermark)
+            src=download_url(req.url, job_dir)
         except Exception as e:
-            with lock: jobs[jid].update(status="failed",error=str(e)[:1000])
-    bg.add_task(dl_and_process)
-    return {"job_id":jid,"status":"queued","note":"Only download videos you own or have permission to use."}
+            with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
+            return
+        process(job_id,src,max(1,min(req.clips,10)),req.hook,req.watermark)
+    bg.add_task(work)
+    return {"id":job_id,"status":"queued"}
+
+@app.post("/jobs/upload")
+async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: bool=Form(True)):
+    if not (file.content_type or "").startswith("video/"):
+        raise HTTPException(400,"Please upload a video file")
+    job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
+    src=job_dir/("src"+Path(file.filename or "video.mp4").suffix.lower())
+    size=0
+    with src.open("wb") as f:
+        while chunk:=await file.read(1024*1024):
+            size+=len(chunk)
+            if size>MAX_MB*1024*1024: raise HTTPException(413,f"Max {MAX_MB}MB")
+            f.write(chunk)
+    bg.add_task(process,job_id,src,max(1,min(clips,10)),hook,watermark)
+    return {"id":job_id,"status":"queued"}
 
 @app.get("/jobs/{job_id}")
-def status(job_id:str):
-    if job_id not in jobs: raise HTTPException(404,"Job not found")
+def get_job(job_id: str):
+    if job_id not in jobs: raise HTTPException(404,"Job not found (free Render disk is ephemeral)")
     return jobs[job_id]
 
+@app.get("/jobs/{job_id}/files/{name}")
+def download(job_id: str, name: str):
+    p=(STORAGE/job_id/Path(name).name).resolve()
+    if STORAGE not in p.parents or not p.exists(): raise HTTPException(404,"File not found")
+    return FileResponse(p, media_type="video/mp4", filename=p.name)
+
+
 @app.get("/jobs/{job_id}/clips/{n}")
-def download(job_id:str,n:int):
-    p=STORAGE/job_id/f"clip-{n}.mp4"
-    if not p.exists(): raise HTTPException(404,"Clip not ready")
-    return FileResponse(p,media_type="video/mp4",filename=f"clipforge-{job_id}-{n}.mp4")
+def download_clip(job_id: str, n: int):
+    return download(job_id, f"clip-{n}.mp4")
