@@ -1,4 +1,5 @@
-import os, uuid, json, subprocess, threading, shutil, re, base64, gc, sys, time
+import os, uuid, json, subprocess, threading, shutil, re, base64, gc, sys, time, tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Header, Request
@@ -41,25 +42,63 @@ def esc(t): return t.replace("\\","").replace(":","\\:").replace("'","\\'").repl
 # (e.g. downloaded from YouTube Studio), or (2) set your OWN account cookies
 # as a Render secret file / YTDLP_COOKIES_B64, or (3) your OWN proxy in
 # YTDLP_PROXY. Never commit cookies or proxy credentials to git.
-def cookies_path():
+def _cookies_source():
+    """Path of the configured cookies file, or None. Never reads contents."""
     for cand in (os.getenv("YTDLP_COOKIES_FILE"), "/etc/secrets/youtube-cookies.txt", "/etc/secrets/cookies.txt"):
         if cand and Path(cand).is_file(): return cand
-    b64 = os.getenv("YTDLP_COOKIES_B64", "").strip()
-    if b64:
-        p = STORAGE / ".youtube-cookies.txt"
-        try:
-            p.write_bytes(base64.b64decode(b64)); p.chmod(0o600); return str(p)
-        except Exception:
-            return None
     return None
+
+def cookies_configured():
+    return bool(_cookies_source() or os.getenv("YTDLP_COOKIES_B64", "").strip())
+
+@contextmanager
+def writable_cookies(job_dir):
+    """Yield a per-job writable copy of the cookies file (or None).
+
+    yt-dlp rewrites the --cookies file on exit, but Render secret files
+    (/etc/secrets/...) are mounted read-only, so passing the secret path
+    directly fails with a read-only-filesystem error. Copy it into the
+    private temp directory outside STORAGE (mode 0600, so it is never
+    reachable via the /jobs/{id}/files/ route), hand yt-dlp the copy, and
+    delete it afterwards. Contents are never logged or returned.
+    """
+    src = _cookies_source()
+    b64 = "" if src else os.getenv("YTDLP_COOKIES_B64", "").strip()
+    if not src and not b64:
+        yield None
+        return
+    tmp_dir = Path(tempfile.mkdtemp(prefix="clipora-cookies-"))
+    dst = tmp_dir / "youtube-cookies.txt"
+    try:
+        if src:
+            shutil.copyfile(src, dst)
+        else:
+            dst.write_bytes(base64.b64decode(b64))
+        dst.chmod(0o600)
+    except Exception:
+        # Unreadable/invalid cookie config: fall back to no cookies rather
+        # than failing the job; the download error path explains options.
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        yield None
+        return
+    try:
+        yield str(dst)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 def is_youtube(url):
     h = (urlparse(url).hostname or "").lower()
     return h == "youtu.be" or h.endswith("youtube.com") or h.endswith("youtube-nocookie.com")
 
 def download_url(url, job_dir):
+    # Per-job writable cookie copy (secret files are read-only); the copy
+    # is deleted when this returns/raises. See writable_cookies().
+    with writable_cookies(job_dir) as cookies:
+        return _download_url(url, job_dir, cookies)
+
+def _download_url(url, job_dir, cookies):
     job_dir.mkdir(parents=True, exist_ok=True); ensure_pot() if is_youtube(url) else None
-    cookies, proxy = cookies_path(), os.getenv("YTDLP_PROXY", "").strip()
+    proxy = os.getenv("YTDLP_PROXY", "").strip()
     pot = os.getenv("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
     # Prefer a single progressive file (YouTube: 360p) so there is no
     # ffmpeg merge step; cap height to keep RAM/disk tiny on 512MB.
@@ -183,7 +222,7 @@ def health():
     return {"ok":True,"credits_enforcement":credits.enforcement_enabled(),"credits_per_clip":credits.credits_per_clip(),"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
             "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
             "pot_ok":pot_ok(),
-            "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY")),"max_download_height":MAX_HEIGHT,"max_concurrent_jobs":int(os.getenv("MAX_CONCURRENT_JOBS","1")),"version":"1.3.0"}
+            "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":cookies_configured(),"proxy_configured":bool(os.getenv("YTDLP_PROXY")),"max_download_height":MAX_HEIGHT,"max_concurrent_jobs":int(os.getenv("MAX_CONCURRENT_JOBS","1")),"version":"1.3.0"}
 
 @app.get("/")
 def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
