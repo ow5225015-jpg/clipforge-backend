@@ -151,7 +151,8 @@ def new_job():
     with lock: jobs[job_id]={"id":job_id,"status":"queued","progress":0,"clips":[]}
     return job_id
 
-def pot_ok():     import urllib.request     try:         with urllib.request.urlopen(os.getenv("POT_PROVIDER_URL","http://127.0.0.1:4416")+"/ping", timeout=2) as r:             return r.status == 200     except Exception:         return False  @app.get("/health")
+def pot_ok(): return __import__("socket").socket().connect_ex(("127.0.0.1",4416))==0
+@app.get("/health")
 def health():
     try:
         from yt_dlp.version import __version__ as ytdlp_version
