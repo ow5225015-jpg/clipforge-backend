@@ -241,3 +241,34 @@ def download_clip(job_id: str, n: int):
 @app.get("/api/layouts")
 def layouts():
     return {"layouts": LAYOUTS, "designs": [d["name"] for d in DESIGNS], "design_mode": "variety = clips 1-20 each get a different design"}
+
+
+# --- Owner Pro status + no watermark (server-verified via Supabase) ---
+_OWNER_JOBS = set()
+_charge_standard = _charge
+_process_standard = process
+
+def _charge(authorization, clips, job_id):
+    charge = _charge_standard(authorization, clips, job_id)
+    if isinstance(charge, dict) and charge.get("owner"):
+        _OWNER_JOBS.add(job_id)
+    return charge
+
+def process(*args, **kwargs):
+    job_id = args[0] if args else kwargs.get("job_id")
+    charge = kwargs.get("charge")
+    if charge is None and len(args) > 8:
+        charge = args[8]
+    if job_id in _OWNER_JOBS or (isinstance(charge, dict) and charge.get("owner")):
+        if len(args) > 4:
+            args = args[:4] + (False,) + args[5:]
+      
+    return _process_standard(*args, **kwargs)
+
+@app.get("/api/credits/me")
+def credits_me(authorization: str | None = Header(default=None)):
+    try:
+        user = credits.verify_user(authorization)
+    except credits.CreditError as e:
+        raise HTTPException(e.status, e.message)
+    return credits.balance_info(user)
