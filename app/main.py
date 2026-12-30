@@ -151,7 +151,7 @@ def new_job():
     with lock: jobs[job_id]={"id":job_id,"status":"queued","progress":0,"clips":[]}
     return job_id
 
-@app.get("/health")
+def pot_ok():     import urllib.request     try:         with urllib.request.urlopen(os.getenv("POT_PROVIDER_URL","http://127.0.0.1:4416")+"/ping", timeout=2) as r:             return r.status == 200     except Exception:         return False  @app.get("/health")
 def health():
     try:
         from yt_dlp.version import __version__ as ytdlp_version
@@ -159,7 +159,7 @@ def health():
         ytdlp_version=None
     return {"ok":True,"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
             "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
-            "pot_provider":os.getenv("POT_PROVIDER_URL","http://127.0.0.1:4416"),
+            "pot_ok":pot_ok(),
             "cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
 
 @app.get("/")
