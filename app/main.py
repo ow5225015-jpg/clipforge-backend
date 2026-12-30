@@ -170,7 +170,7 @@ def health():
 def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
 
 class UrlJob(BaseModel):
-    url: str; clips: int=3; hook: str=""; watermark: bool | str=True
+    url: str; clips: int=3; hook: str=""; watermark: bool | str=True; layout: str="auto"; design: str="variety"; tracking: bool=True
 
 
 def _charge(authorization, clips, job_id):
