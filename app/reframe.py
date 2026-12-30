@@ -67,7 +67,7 @@ def _cascades(cv2):
     base = cv2.data.haarcascades
     out = []
     for name in ("haarcascade_frontalface_alt2.xml",
-                 "haarcascade_frontalface_default.xml",
+                 "haarcascade_frontalface_default.xml", "haarcascade_frontalface_alt.xml", "lbpcascade_frontalface_improved.xml",
                  "haarcascade_profileface.xml"):
         c = cv2.CascadeClassifier(base + name)
         if not c.empty():
@@ -76,14 +76,14 @@ def _cascades(cv2):
 
 
 def _largest_face_centre(cv2, cascades, frame, width):
-    scale = 384.0 / frame.shape[1] if frame.shape[1] > 384 else 1.0
+    scale = 640.0 / frame.shape[1] if frame.shape[1] > 640 else 1.0
     small = cv2.resize(frame, None, fx=scale, fy=scale) if scale < 1 else frame
-    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     best = None
     for cascade in cascades:
         for img, flip in ((gray, False), (cv2.flip(gray, 1), True)):
-            faces = cascade.detectMultiScale(img, scaleFactor=1.1, minNeighbors=5,
-                                             minSize=(36, 36))
+            faces = cascade.detectMultiScale(img, scaleFactor=1.05, minNeighbors=3,
+                                             minSize=(24, 24))
             for (x, y, w, h) in faces:
                 cx = (img.shape[1] - (x + w / 2)) if flip else (x + w / 2)
                 if best is None or w * h > best[0]:
