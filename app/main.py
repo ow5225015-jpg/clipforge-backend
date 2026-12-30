@@ -270,5 +270,5 @@ def credits_me(authorization: str | None = Header(default=None)):
     try:
         user = credits.verify_user(authorization)
     except credits.CreditError as e:
-        raise HTTPException(e.status, e.message)
+        raise HTTPException(e.status, e.detail)
     return credits.balance_info(user)
