@@ -202,3 +202,49 @@ def grant_checkout(email, amount, checkout_id):
         return True
     except CreditError:
         return False
+
+
+# --- Owner Pro (Sami) ---
+# Server-side only: the email below comes from verify_user(), which validates
+# the Supabase access token with Supabase Auth. Client-supplied emails/flags
+# are never trusted. Override/extend via OWNER_EMAILS env (comma-separated).
+def owner_emails():
+    raw = os.environ.get("OWNER_EMAILS", "ow5225015@gmail.com")
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+def is_owner(user):
+    return bool(user) and (user.get("email") or "").strip().lower() in owner_emails()
+
+def balance_info(user):
+    owner = is_owner(user)
+    return {
+        "balance": balance(user),
+        "email": user.get("email"),
+        "owner": owner,
+        "unlimited": owner,
+        "plan": "owner_pro" if owner else "standard",
+        "watermark": not owner,
+    }
+
+_charge_for_job_standard = charge_for_job
+
+def charge_for_job(authorization, clips, job_id):
+    """Owner Pro: unlimited, zero deduction, no watermark. Others: unchanged enforcement."""
+    if authorization:
+        try:
+            user = verify_user(authorization)
+        except CreditError:
+            user = None
+        if is_owner(user):
+            return {
+                "user_id": user.get("id"),
+                "email": user.get("email"),
+                "credits_charged": 0,
+                "balance": balance(user),
+                "already_charged": False,
+                "owner": True,
+                "unlimited": True,
+                "plan": "owner_pro",
+                "watermark": False,
+            }
+    return _charge_for_job_standard(authorization, clips, job_id)
