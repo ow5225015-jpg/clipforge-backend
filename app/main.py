@@ -11,7 +11,7 @@ STORAGE.mkdir(parents=True, exist_ok=True)
 MAX_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
 app = FastAPI(title="ClipForge AI Backend", version="1.2.0",
               description="Turn long videos into 9:16 viral clips. Only process videos you own or have rights to.")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "https://clipforge-kzou.onrender.com").split(","),
                    allow_methods=["*"], allow_headers=["*"])
 jobs = {}
 lock = threading.Lock()
@@ -121,8 +121,9 @@ def render(src, out, clip, hook, watermark, captions, info):
     vf += f",drawbox=x=40:y=90:w=640:h=110:color=white@0.95:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(hook)}':fontcolor=black:fontsize=34:x=(w-text_w)/2:y=125"
     if captions:
         vf += f",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(captions)}':fontcolor=yellow:borderw=3:bordercolor=black:fontsize=40:x=(w-text_w)/2:y=h-220"
-    if watermark:
-        vf += ",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='ClipForge AI':fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:x=w-text_w-24:y=h-60"
+    wm=watermark.strip()[:60] if isinstance(watermark,str) and watermark.strip() else "Clipora AI"
+    if watermark is not False:
+        vf += f",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(wm)}':fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:x=w-text_w-24:y=h-60"
     run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
          "-vf",vf,"-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
 
@@ -167,7 +168,7 @@ def health():
 def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
 
 class UrlJob(BaseModel):
-    url: str; clips: int=3; hook: str=""; watermark: bool=True
+    url: str; clips: int=3; hook: str=""; watermark: bool | str=True
 
 @app.post("/jobs/url")
 def url_job(req: UrlJob, bg: BackgroundTasks):
@@ -180,12 +181,12 @@ def url_job(req: UrlJob, bg: BackgroundTasks):
         except Exception as e:
             with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
             return
-        process(job_id,src,max(1,min(req.clips,10)),req.hook,req.watermark)
+        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark)
     bg.add_task(work)
     return {"id":job_id,"status":"queued"}
 
 @app.post("/jobs/upload")
-async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: bool=Form(True)):
+async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: str=Form("")):
     if not (file.content_type or "").startswith("video/"):
         raise HTTPException(400,"Please upload a video file")
     job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
@@ -196,7 +197,7 @@ async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int
             size+=len(chunk)
             if size>MAX_MB*1024*1024: raise HTTPException(413,f"Max {MAX_MB}MB")
             f.write(chunk)
-    bg.add_task(process,job_id,src,max(1,min(clips,10)),hook,watermark)
+    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark)
     return {"id":job_id,"status":"queued"}
 
 @app.get("/jobs/{job_id}")
