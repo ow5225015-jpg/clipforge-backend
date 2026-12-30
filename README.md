@@ -1,6 +1,6 @@
 # ClipForge AI — Video Processing Backend
 
-Python FastAPI backend: upload or URL → audio extract → transcription (faster-whisper optional) → clip moment detection → 9:16 ffmpeg render (center crop, white hook banner, optional burned captions, free-plan watermark).
+Python FastAPI backend: upload or URL → audio extract → transcription (faster-whisper optional) → clip moment detection → 9:16 ffmpeg render with free OpenCV face-tracking reframe (largest face sampled every 0.5s, smoothed pan keeps it centered; center-crop fallback when no face is found), white hook banner, optional burned captions, free-plan watermark. Each clip reports `reframe` metadata (mode/samples/faces_detected). Set `FACE_TRACKING=0` to disable or `FACE_SAMPLE_SECONDS` to tune sampling.
 
 ## Endpoints
 - `GET /health`
