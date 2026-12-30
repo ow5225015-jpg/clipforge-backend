@@ -272,3 +272,16 @@ def credits_me(authorization: str | None = Header(default=None)):
     except credits.CreditError as e:
         raise HTTPException(e.status, e.detail)
     return credits.balance_info(user)
+
+
+@app.middleware("http")
+async def _owner_balance_fields(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/api/credits/balance" and request.headers.get("authorization"):
+        try:
+            user = credits.verify_user(request.headers.get("authorization"))
+        except Exception:
+            return response
+        if credits.is_owner(user):
+            return JSONResponse({"balance": credits.balance(user), "enforcement_enabled": True, "credits_per_clip": 0, "owner": True, "unlimited": True, "plan": "owner_pro", "watermark": False, "email": user.get("email")})
+    return response
