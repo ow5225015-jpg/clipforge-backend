@@ -88,7 +88,7 @@ async def crypto_checkout(request: Request, plan: str = Form(...), network: str 
         proof = uuid.uuid4().hex[:12] + Path(screenshot.filename).suffix.lower()[:8]
         (PROOFS / proof).write_bytes(data)
     ok, detail = verify_tx(network, tx, PLANS[plan]["price"])
-    rec = {"id": uuid.uuid4().hex[:12], "ts": int(now), "plan": plan, "price": PLANS[plan]["price"], "credits": PLANS[plan]["credits"], "network": network, "email": email, "tx": tx, "proof": proof, "status": "auto_verified" if ok else "pending_verification", "verify_detail": detail, "ip": ip}
+    rec = {"id": uuid.uuid4().hex[:12], "ts": int(now), "plan": plan, "price": PLANS[plan]["price"], "credits": PLANS[plan]["credits"], "network": network, "email": email, "tx": tx, "proof": proof, "status": "auto_verified" if ok else "pending_verification", "credits_granted": PLANS[plan]["credits"] if ok else 0, "verify_detail": detail, "ip": ip}
     with lock:
         rows.append(rec); save_checkouts(rows)
     return {k: rec[k] for k in ("id", "plan", "credits", "status", "verify_detail")}
@@ -105,8 +105,8 @@ def admin_action(cid: str, action: str, x_admin_token: str = Header("")):
     rows = load_checkouts()
     for r in rows:
         if r["id"] == cid:
-            r["status"] = "approved" if action == "approve" else "rejected"
-            r["credits_granted"] = r["credits"] if action == "approve" else 0
+            r["status"] = r["status"] if r["status"] in ("approved", "rejected") else ("approved" if action == "approve" else "rejected")
+            r["credits_granted"] = r["credits"] if r["status"] in ("approved", "auto_verified") else 0
             with lock: save_checkouts(rows)
             return r
     raise HTTPException(404, "Checkout not found")
@@ -117,3 +117,25 @@ def admin_proof(name: str, x_admin_token: str = Header("")):
     p = (PROOFS / Path(name).name).resolve()
     if PROOFS.resolve() not in p.parents or not p.exists(): raise HTTPException(404, "Proof not found")
     return FileResponse(p)
+
+
+@router.get("/api/entitlement")
+def entitlement(email: str = ""):
+    # Used by promo.js: paid users must not see the upgrade popup.
+    email = (email or "").strip().lower()
+    best = {"plan": "free", "credits": PLANS["free"]["credits"]}
+    if not email:
+        return best
+    cutoff = time.time() - 30 * 24 * 3600
+    for r in load_checkouts():
+        if (r.get("email") or "").lower() != email:
+            continue
+        if r.get("status") not in ("approved", "auto_verified"):
+            continue
+        if int(r.get("ts") or 0) < cutoff:
+            continue
+        plan = r.get("plan") or "free"
+        credits = int(r.get("credits_granted") or PLANS.get(plan, PLANS["free"])["credits"])
+        if credits > best["credits"]:
+            best = {"plan": plan, "credits": credits}
+    return best
