@@ -106,7 +106,7 @@ def plan_reframe(src, start, end, width, height):
         fallback["mode"] = "center" if width - crop_w >= 8 else "already-vertical"
         return fallback
     try:
-        import cv2
+        import cv2; cv2.setNumThreads(1)
     except Exception as e:  # keep rendering even if OpenCV is unavailable
         fallback["note"] = f"opencv unavailable: {e}"[:200]
         return fallback
@@ -138,7 +138,7 @@ def plan_reframe(src, start, end, width, height):
 
 def opencv_version():
     try:
-        import cv2
-        return cv2.__version__
+        pass  # metadata only; do not import cv2 in health check
+        from importlib.metadata import version; return version("opencv-python-headless")
     except Exception:
         return None
