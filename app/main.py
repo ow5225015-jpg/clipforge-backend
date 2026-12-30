@@ -1,10 +1,10 @@
-import os, uuid, json, subprocess, threading, shutil, re, base64
+import os, uuid, json, subprocess, threading, shutil, re, base64, gc
 from pathlib import Path
 from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel; from app.reframe import plan_reframe, opencv_version
+from pydantic import BaseModel; from app.reframe import plan_reframe, opencv_version  # version via metadata, cv2 imported lazily in render
 
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,7 @@ def transcribe(audio: Path):
         return {"engine":"fallback","segments":[],"note":"Set ENABLE_WHISPER=1 and pip install faster-whisper for real captions."}
     try:
         from faster_whisper import WhisperModel
-        m = WhisperModel(os.getenv("WHISPER_MODEL","tiny"), device="cpu", compute_type="int8")
+        m = WhisperModel(os.getenv("WHISPER_MODEL","tiny"), device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
         segs, info = m.transcribe(str(audio), vad_filter=True)
         return {"engine":"faster-whisper","language":info.language,
                 "segments":[{"start":s.start,"end":s.end,"text":s.text.strip()} for s in segs]}
@@ -133,7 +133,7 @@ def process(job_id, src: Path, n, hook, watermark):
         audio=job_dir/"audio.wav"
         run(["ffmpeg","-y","-i",str(src),"-vn","-ac","1","-ar","16000",str(audio)])
         with lock: jobs[job_id].update(progress=35)
-        tr=transcribe(audio); clips=moments(info["duration"], tr["segments"], n)
+        tr=transcribe(audio); gc.collect(); clips=moments(info["duration"], tr["segments"], n)
         with lock: jobs[job_id].update(progress=55, transcript=tr)
         outputs=[]
         for i,c in enumerate(clips,1):
