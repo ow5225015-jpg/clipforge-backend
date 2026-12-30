@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Header, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel; from app.reframe import plan_reframe_subprocess as plan_reframe, opencv_version; from app.pot import ensure_pot, stop_pot, pot_ok  # version via metadata, cv2 imported lazily in render
+from pydantic import BaseModel; from app.reframe import plan_reframe_subprocess as plan_reframe, opencv_version; from app.pot import ensure_pot, stop_pot, pot_ok; from app.designs import build_filter, design_for, LAYOUTS, DESIGNS  # version via metadata, cv2 imported lazily in render
 
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
@@ -116,18 +116,18 @@ def moments(duration, segments, n):
             clips.append({"start":start,"end":round(min(duration,start+length),2),"hook":"Watch this moment","score":70})
     return sorted(clips,key=lambda c:c["start"])
 
-def render(src, out, clip, hook, watermark, captions, info):
-    plan = plan_reframe(src, clip["start"], clip["end"], info["width"], info["height"]); vf = plan["crop"] + ",scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280"
-    vf += f",drawbox=x=40:y=90:w=640:h=110:color=white@0.95:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(hook)}':fontcolor=black:fontsize=34:x=(w-text_w)/2:y=125"
+def render(src, out, clip, hook, watermark, captions, info, layout="auto", design="variety", index=1, tracking=True):
+    plan = plan_reframe(src, clip["start"], clip["end"], info["width"], info["height"]) if tracking or layout != "auto" else {"crop": "crop=ih*9/16:ih:(iw-ih*9/16)/2:0", "mode": "center"}; d = design_for(index, design); vf = build_filter(plan, layout, d, hook, captions, watermark, esc); plan = {**plan, "layout": layout, "design": d["name"], "tracking": bool(tracking)}
+    pass  # hook/captions/watermark drawn by designs.build_filter
     if captions:
-        vf += f",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(captions)}':fontcolor=yellow:borderw=3:bordercolor=black:fontsize=40:x=(w-text_w)/2:y=h-220"
+        pass
     wm=watermark.strip()[:60] if isinstance(watermark,str) and watermark.strip() else "Clipora AI"
     if watermark is not False:
-        vf += f",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(wm)}':fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:x=w-text_w-24:y=h-60"
+        pass
     run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
-         "-vf",vf,"-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
+         "-filter_complex",vf,"-map","[vout]","-map","0:a?","-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
 
-def process(job_id, src: Path, n, hook, watermark):
+def process(job_id, src: Path, n, hook, watermark, layout="auto", design="variety", tracking=True):
     try:
         with lock: jobs[job_id].update(status="processing", progress=10)
         info=probe(src); job_dir=STORAGE/job_id; job_dir.mkdir(exist_ok=True)
@@ -181,12 +181,12 @@ def url_job(req: UrlJob, bg: BackgroundTasks):
         except Exception as e:
             with lock: jobs[job_id].update(status="failed",error=str(e)[:2000])
             return
-        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark)
+        process(job_id,src,max(1,min(req.clips,20)),req.hook,req.watermark,req.layout,req.design,req.tracking)
     bg.add_task(work)
     return {"id":job_id,"status":"queued"}
 
 @app.post("/jobs/upload")
-async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: str=Form("")):
+async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int=Form(3), hook: str=Form(""), watermark: str=Form(""), layout: str=Form("auto"), design: str=Form("variety"), tracking: bool=Form(True)):
     if not (file.content_type or "").startswith("video/"):
         raise HTTPException(400,"Please upload a video file")
     job_id=new_job(); job_dir=STORAGE/job_id; job_dir.mkdir(parents=True,exist_ok=True)
@@ -197,7 +197,7 @@ async def upload_job(bg: BackgroundTasks, file: UploadFile=File(...), clips: int
             size+=len(chunk)
             if size>MAX_MB*1024*1024: raise HTTPException(413,f"Max {MAX_MB}MB")
             f.write(chunk)
-    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark)
+    bg.add_task(process,job_id,src,max(1,min(clips,20)),hook,watermark,layout,design,tracking)
     return {"id":job_id,"status":"queued"}
 
 @app.get("/jobs/{job_id}")
@@ -215,3 +215,8 @@ def download(job_id: str, name: str):
 @app.get("/jobs/{job_id}/clips/{n}")
 def download_clip(job_id: str, n: int):
     return download(job_id, f"clip-{n}.mp4")
+
+
+@app.get("/api/layouts")
+def layouts():
+    return {"layouts": LAYOUTS, "designs": [d["name"] for d in DESIGNS], "design_mode": "variety = clips 1-20 each get a different design"}
