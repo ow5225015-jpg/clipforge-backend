@@ -11,6 +11,12 @@ services:
         value: tiny
       - key: HF_HUB_DISABLE_SYMLINKS_WARNING
         value: "1"
+      - key: MAX_DOWNLOAD_HEIGHT
+        value: "480"
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: FACE_SAMPLE_SECONDS
+        value: "1.0"
       - key: CORS_ORIGINS
         value: "*"
       - key: POT_PROVIDER_URL
