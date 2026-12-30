@@ -134,7 +134,7 @@ def process(job_id, src: Path, n, hook, watermark):
         run(["ffmpeg","-y","-i",str(src),"-vn","-ac","1","-ar","16000",str(audio)])
         with lock: jobs[job_id].update(progress=35)
         tr=transcribe(audio); gc.collect(); clips=moments(info["duration"], tr["segments"], n)
-        with lock: jobs[job_id].update(progress=55, transcript=tr)
+        stop_pot(); gc.collect(); jobs[job_id].update(progress=55, transcript=tr)
         outputs=[]
         for i,c in enumerate(clips,1):
             out=job_dir/f"clip-{i}.mp4"
