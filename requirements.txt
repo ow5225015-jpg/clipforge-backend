@@ -1,0 +1,6 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+yt-dlp==2025.12.8
+pydantic==2.10.4
+# Optional transcription (install separately, heavy): faster-whisper

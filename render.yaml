@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: clipforge-backend
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ENABLE_WHISPER
+        value: "0"
+      - key: CORS_ORIGINS
+        value: "*"
