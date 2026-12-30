@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel; from app.reframe import plan_reframe, opencv_version  # version via metadata, cv2 imported lazily in render
+from pydantic import BaseModel; from app.reframe import plan_reframe_subprocess as plan_reframe, opencv_version; from app.pot import ensure_pot, stop_pot, pot_ok  # version via metadata, cv2 imported lazily in render
 
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
@@ -55,7 +55,7 @@ def is_youtube(url):
     return h == "youtu.be" or h.endswith("youtube.com") or h.endswith("youtube-nocookie.com")
 
 def download_url(url, job_dir):
-    job_dir.mkdir(parents=True, exist_ok=True)
+    job_dir.mkdir(parents=True, exist_ok=True); ensure_pot() if is_youtube(url) else None
     cookies, proxy = cookies_path(), os.getenv("YTDLP_PROXY", "").strip()
     pot = os.getenv("POT_PROVIDER_URL", "http://127.0.0.1:4416").strip()
     base = ["yt-dlp","--no-playlist","--retries","3","--fragment-retries","3",
@@ -124,7 +124,7 @@ def render(src, out, clip, hook, watermark, captions, info):
     if watermark:
         vf += ",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='ClipForge AI':fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:x=w-text_w-24:y=h-60"
     run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
-         "-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
+         "-vf",vf,"-c:v","libx264","-preset","superfast","-threads","1","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
 
 def process(job_id, src: Path, n, hook, watermark):
     try:
