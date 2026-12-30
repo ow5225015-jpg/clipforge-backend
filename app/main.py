@@ -285,3 +285,16 @@ async def _owner_balance_fields(request, call_next):
         if credits.is_owner(user):
             return JSONResponse({"balance": credits.balance(user), "enforcement_enabled": True, "credits_per_clip": 0, "owner": True, "unlimited": True, "plan": "owner_pro", "watermark": False, "email": user.get("email")})
     return response
+
+
+@app.middleware("http")
+async def _owner_balance_correct(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/api/credits/balance" and request.headers.get("authorization"):
+        try:
+            user = credits.verify_user(request.headers.get("authorization"))
+        except Exception:
+            return response
+        if credits.is_owner(user):
+            return JSONResponse({"balance": credits.balance(user), "enforcement": True, "enforcement_enabled": True, "credits_per_clip": 0, "owner": True, "unlimited": True, "plan": "owner_pro", "watermark": False, "email": user.get("email")}, headers={"Access-Control-Allow-Origin": "https://clipforge-kzou.onrender.com"})
+    return response
