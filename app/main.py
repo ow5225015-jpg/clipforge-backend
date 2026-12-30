@@ -4,12 +4,12 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel; from app.reframe import plan_reframe, opencv_version
 
 STORAGE = Path(os.getenv("STORAGE_DIR", "./storage")).resolve()
 STORAGE.mkdir(parents=True, exist_ok=True)
 MAX_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
-app = FastAPI(title="ClipForge AI Backend", version="1.1.0",
+app = FastAPI(title="ClipForge AI Backend", version="1.2.0",
               description="Turn long videos into 9:16 viral clips. Only process videos you own or have rights to.")
 app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
                    allow_methods=["*"], allow_headers=["*"])
@@ -116,15 +116,15 @@ def moments(duration, segments, n):
             clips.append({"start":start,"end":round(min(duration,start+length),2),"hook":"Watch this moment","score":70})
     return sorted(clips,key=lambda c:c["start"])
 
-def render(src, out, clip, hook, watermark, captions):
-    vf = "crop='min(iw,ih*9/16)':ih,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280"
+def render(src, out, clip, hook, watermark, captions, info):
+    plan = plan_reframe(src, clip["start"], clip["end"], info["width"], info["height"]); vf = plan["crop"] + ",scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280"
     vf += f",drawbox=x=40:y=90:w=640:h=110:color=white@0.95:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(hook)}':fontcolor=black:fontsize=34:x=(w-text_w)/2:y=125"
     if captions:
         vf += f",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='{esc(captions)}':fontcolor=yellow:borderw=3:bordercolor=black:fontsize=40:x=(w-text_w)/2:y=h-220"
     if watermark:
         vf += ",drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='ClipForge AI':fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:x=w-text_w-24:y=h-60"
     run(["ffmpeg","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),
-         "-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(out)])
+         "-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(out)]); return plan
 
 def process(job_id, src: Path, n, hook, watermark):
     try:
@@ -139,8 +139,8 @@ def process(job_id, src: Path, n, hook, watermark):
         for i,c in enumerate(clips,1):
             out=job_dir/f"clip-{i}.mp4"
             caps=" ".join(s["text"] for s in tr["segments"] if c["start"]<=s["start"]<c["end"])[:90]
-            render(src,out,c,hook or c["hook"],watermark,caps)
-            outputs.append({**c,"file":out.name,"text":c["hook"],"download":f"/jobs/{job_id}/clips/{i}"})
+            meta=render(src,out,c,hook or c["hook"],watermark,caps,info)
+            outputs.append({**c,"file":out.name,"text":c["hook"],"download":f"/jobs/{job_id}/clips/{i}","reframe":{k:v for k,v in meta.items() if k!="crop"}})
             with lock: jobs[job_id].update(progress=55+int(45*i/max(len(clips),1)))
         with lock: jobs[job_id].update(status="done",progress=100,info=info,clips=outputs)
     except Exception as e:
@@ -161,7 +161,7 @@ def health():
     return {"ok":True,"service":"clipforge-backend","whisper":os.getenv("ENABLE_WHISPER")=="1",
             "yt_dlp":ytdlp_version,"deno":bool(shutil.which("deno")),
             "pot_ok":pot_ok(),
-            "cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
+            "opencv":opencv_version(),"face_tracking":os.getenv("FACE_TRACKING","1")!="0","cookies_configured":bool(cookies_path()),"proxy_configured":bool(os.getenv("YTDLP_PROXY"))}
 
 @app.get("/")
 def root(): return {"name":"ClipForge AI Backend","docs":"/docs","health":"/health"}
