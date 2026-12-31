@@ -172,7 +172,7 @@ def render(src, out, clip, hook, watermark, captions, info, layout="auto", desig
     pass  # hook/captions/watermark drawn by designs.build_filter
     if captions:
         pass
-    wm=watermark.strip()[:60] if isinstance(watermark,str) and watermark.strip() else "Clipora AI"
+    wm=watermark.strip()[:60] if isinstance(watermark,str) and watermark.strip() else "Vortclip AI"
     if watermark is not False:
         pass
     run(["ffmpeg","-nostdin","-loglevel","error","-y","-ss",str(clip["start"]),"-i",str(src),"-t",str(max(1,clip["end"]-clip["start"])),

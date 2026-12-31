@@ -94,7 +94,7 @@ def build_filter(plan, layout, design, hook, captions, watermark, esc):
                   f"fontcolor={design['caption']}:borderw=3:bordercolor=black:"
                   f"fontsize={design['size']}:x=(w-text_w)/2:y=h-{design['cap_y']}")
     if watermark is not False:
-        wm = watermark.strip()[:60] if isinstance(watermark, str) and watermark.strip() else "Clipora AI"
+        wm = watermark.strip()[:60] if isinstance(watermark, str) and watermark.strip() else "Vortclip AI"
         chain += (f",drawtext=fontfile={FONT}:text='{esc(wm)}':"
                   f"fontcolor=white@0.75:borderw=2:bordercolor=black:fontsize=28:"
                   f"x=w-text_w-24:y=h-60")
