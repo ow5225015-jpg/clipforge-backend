@@ -111,20 +111,20 @@ def _download_url(url, job_dir, cookies):
     if proxy: base += ["--proxy", proxy]
     if is_youtube(url) and pot:
         base += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={pot}"]
-    # Player-client fallbacks: POT-backed clients, yt-dlp defaults, then
-    # clients that do not need a PO token. With own cookies, defaults first.
-    attempts = [None]
+    # android_vr first (worked in the local report, no PO token needed);
+    # retries force IPv4, then the other clients remain as fallbacks.
+    attempts = [(None, False), (None, True)]  # retry once forcing IPv4
     if is_youtube(url):
-        clients = ["mweb,tv,web_safari", None, "android_vr,web_embedded,tv_downgraded"]
-        attempts = [None, "mweb,tv"] if cookies else clients
+        clients = [("android_vr", False), ("android_vr", True), ("mweb,tv,web_safari", True), (None, True), ("web_embedded,tv_downgraded", True)]
+        attempts = [("android_vr", False), ("android_vr", True), (None, True), ("mweb,tv", True)] if cookies else clients
     errors = []
-    for client in attempts:
+    for client, force_ipv4 in attempts:
         for old in job_dir.glob("src.*"): old.unlink(missing_ok=True)
-        cmd = base + (["--extractor-args", f"youtube:player_client={client}"] if client else []) + [url]
+        cmd = base + (["--force-ipv4"] if force_ipv4 else []) + (["--extractor-args", f"youtube:player_client={client}"] if client else []) + [url]
         try:
             run(cmd, timeout=int(os.getenv("YTDLP_TIMEOUT", "900")))
         except Exception as e:
-            errors.append(str(e)[-600:]); continue
+            errors.append(f"[{client or 'default'}{'+ipv4' if force_ipv4 else ''}] " + str(e)[-600:]); continue
         files = [p for p in job_dir.glob("src.*") if p.suffix not in (".part",".ytdl") and p.stat().st_size > 0]
         if files:
             stop_pot(); gc.collect()  # free Deno RAM before Whisper/ffmpeg
